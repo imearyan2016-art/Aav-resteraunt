@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>AAV Premium Restaurant & Lounge</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400&family=Montserrat:wght@300;400;500;600&display=swap" rel="stylesheet">
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, addDoc, serverTimestamp, onSnapshot, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  const firebaseConfig = {
+    apiKey: "AIzaSyAkgJhmtWASCpesNpC0qYWytTrrmIkCMVU",
+    authDomain: "aavfood.firebaseapp.com",
+    projectId: "aavfood",
+    storageBucket: "aavfood.firebasestorage.app",
+    messagingSenderId: "727877574347",
+    appId: "1:727877574347:web:a02d29e510c286efcdc54e"
+  };
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  window._db = db;
+  window._addDoc = addDoc;
+  window._collection = collection;
+  window._serverTimestamp = serverTimestamp;
+
+  // Live listener for booked tables
+  const q = query(collection(db, 'orders'), where('status', 'in', ['pending','preparing']));
+  onSnapshot(q, (snap) => {
+    const booked = new Set();
+    snap.forEach(d => { if (d.data().table) booked.add(d.data().table); });
+    window._bookedTables = booked;
+    if (window._refreshTableMap) window._refreshTableMap();
+  });
+
+  // Listen for when current order gets served → show post-serve rating modal
+  window._watchForServed = (token) => {
+    const sq = query(collection(db, 'orders'), where('token', '==', token), where('status', '==', 'served'));
+    const unsub = onSnapshot(sq, snap => {
+      if (!snap.empty) {
+        unsub();
+        if (window._showPostServeRating) window._showPostServeRating();
+      }
+    });
+  };
+
+  // Save rating to Firestore
+  window._saveRating = async (data) => {
+    await addDoc(collection(db, 'ratings'), { ...data, createdAt: serverTimestamp() });
+  };
+</script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --black:#0A0806;--deep:#111009;--surface:#181510;--card:#1E1A13;
+  --border:#2E2820;--gold:#C9A84C;--gold2:#E8C96B;--cream:#F5EDD8;
+  --muted:#7A6E58;--red:#C0392B;--green:#2D6A4F;--radius:12px;
+}
+body{font-family:'Montserrat',sans-serif;background:var(--black);color:var(--cream);min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
+header{background:var(--deep);padding:18px 28px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);position:sticky;top:0;z-index:100}
+.logo-main{font-family:'Cormorant Garamond',serif;font-size:26px;font-weight:300;letter-spacing:.18em;color:var(--gold);text-transform:uppercase}
+.logo-sub{font-size:9px;letter-spacing:.22em;color:var(--muted);text-transform:uppercase}
+.steps{display:flex;align-items:center;gap:6px}
+.step{display:flex;align-items:center;gap:5px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:500}
+.step.active{color:var(--gold)}.step.done{color:var(--gold2);opacity:.6}
+.step-num{width:20px;height:20px;border-radius:50%;border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:600;transition:all .3s}
+.step.active .step-num{border-color:var(--gold);color:var(--gold)}
+.step.done .step-num{border-color:var(--gold);background:var(--gold);color:var(--black)}
+.step-dash{width:20px;height:1px;background:var(--border)}
+.page{display:none;flex-direction:column;min-height:0}.page.active{display:flex;flex:1;overflow:hidden}
+
+/* ── PAGE 1: GUESTS ── */
+.center-wrap{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:48px 24px;gap:40px;background:radial-gradient(ellipse at 50% 0%,#1E1A13 0%,var(--black) 70%)}
+.welcome-block{text-align:center}
+.welcome-block h1{font-family:'Cormorant Garamond',serif;font-size:48px;font-weight:300;color:var(--cream);line-height:1.1;letter-spacing:.04em}
+.welcome-block h1 em{font-style:italic;color:var(--gold)}
+.welcome-block p{margin-top:12px;color:var(--muted);font-size:12px;letter-spacing:.1em;text-transform:uppercase}
+.guests-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;max-width:480px;width:100%}
+.guest-btn{aspect-ratio:1;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);cursor:pointer;font-family:'Cormorant Garamond',serif;font-size:30px;font-weight:400;color:var(--cream);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:all .25s}
+.guest-btn span{font-family:'Montserrat',sans-serif;font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.guest-btn:hover,.guest-btn.selected{border-color:var(--gold);background:#221D12;color:var(--gold)}
+.guest-btn.selected{box-shadow:0 0 0 1px var(--gold),0 0 20px rgba(201,168,76,.12)}
+
+/* ── PAGE 2: TABLE ── */
+.table-wrap{flex:1;display:flex;flex-direction:column;align-items:center;padding:36px 24px;gap:32px;background:radial-gradient(ellipse at 50% 0%,#1E1A13 0%,var(--black) 70%)}
+.section-title{text-align:center}
+.section-title h2{font-family:'Cormorant Garamond',serif;font-size:34px;font-weight:300;letter-spacing:.06em}
+.section-title p{color:var(--muted);font-size:11px;letter-spacing:.1em;text-transform:uppercase;margin-top:6px}
+
+/* Legend */
+.legend{display:flex;gap:20px;flex-wrap:wrap;justify-content:center}
+.legend-item{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);letter-spacing:.06em}
+.legend-dot{width:12px;height:12px;border-radius:3px}
+.legend-dot.couch{background:#3D2B1F;border:1px solid #6B4226}
+.legend-dot.chair{background:#1A2530;border:1px solid #2E5068}
+.legend-dot.booked{background:#3A1515;border:1px solid #8B2020}
+.legend-dot.free{background:#1A2A1E;border:1px solid var(--green)}
+
+/* Floor map */
+.floor-map{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;max-width:580px;width:100%}
+.table-slot{border-radius:var(--radius);padding:14px 10px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;transition:all .25s;border:1.5px solid transparent;position:relative}
+.table-slot.couch{background:#1A1008;border-color:#4A2C10}
+.table-slot.chair{background:#0D1620;border-color:#1E3A52}
+.table-slot.booked{background:#1A0808;border-color:var(--red);cursor:not-allowed;opacity:.75}
+.table-slot.selected{box-shadow:0 0 0 2px var(--gold),0 0 20px rgba(201,168,76,.15)}
+.table-slot.couch.selected{border-color:var(--gold)}
+.table-slot.chair.selected{border-color:var(--gold)}
+.table-slot:not(.booked):hover{transform:translateY(-2px);box-shadow:0 4px 16px rgba(0,0,0,.3)}
+.table-icon{font-size:26px;line-height:1}
+.table-num{font-family:'Cormorant Garamond',serif;font-size:18px;font-weight:400;color:var(--cream)}
+.table-type{font-size:8px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.table-cap{font-size:8px;color:var(--muted)}
+.booked-badge{position:absolute;top:6px;right:6px;background:var(--red);color:#fff;font-size:7px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:2px 6px;border-radius:4px}
+
+/* Booked modal */
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:500;align-items:center;justify-content:center}
+.modal-overlay.open{display:flex}
+.modal-box{background:var(--card);border:1px solid var(--red);border-radius:16px;padding:36px 32px;text-align:center;max-width:320px;display:flex;flex-direction:column;align-items:center;gap:16px}
+.modal-icon{font-size:48px}
+.modal-title{font-family:'Cormorant Garamond',serif;font-size:26px;font-weight:300;color:var(--cream)}
+.modal-msg{font-size:12px;color:var(--muted);line-height:1.6;letter-spacing:.04em}
+.modal-close{background:var(--red);color:#fff;border:none;border-radius:8px;padding:12px 28px;font-family:'Montserrat',sans-serif;font-size:12px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;cursor:pointer}
+
+/* ── PAGE 3: MENU ── */
+.menu-layout{display:flex;flex:1;overflow:hidden;min-height:0}
+.cat-sidebar{width:180px;flex-shrink:0;background:var(--deep);border-right:1px solid var(--border);padding:24px 0;overflow-y:auto}
+.cat-sidebar h3{font-size:9px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);padding:0 18px 14px}
+.cat-btn{display:flex;align-items:center;gap:10px;padding:12px 18px;font-family:'Montserrat',sans-serif;font-size:11px;font-weight:500;letter-spacing:.04em;color:var(--muted);cursor:pointer;border:none;background:none;width:100%;text-align:left;transition:all .15s;border-left:2px solid transparent}
+.cat-btn .cicon{font-size:15px}
+.cat-btn:hover{color:var(--cream);background:rgba(255,255,255,.03)}
+.cat-btn.active{color:var(--gold);background:rgba(201,168,76,.06);border-left-color:var(--gold)}
+.items-panel{flex:1;overflow-y:auto;padding:24px;background:var(--black)}
+.cat-header{margin-bottom:20px}
+.cat-header h2{font-family:'Cormorant Garamond',serif;font-size:28px;font-weight:300;letter-spacing:.06em}
+.cat-header p{font-size:10px;color:var(--muted);letter-spacing:.08em;margin-top:4px}
+.items-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
+.item-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;transition:border-color .2s,transform .15s}
+.item-card:hover{border-color:#3E3525;transform:translateY(-1px)}
+.item-emoji{background:var(--surface);font-size:40px;display:flex;align-items:center;justify-content:center;padding:18px 0;border-bottom:1px solid var(--border);position:relative}
+.veg-badge{position:absolute;top:8px;right:8px;width:12px;height:12px;border-radius:50%}
+.veg-badge.veg{background:var(--green);border:1.5px solid #3A8C65}
+.veg-badge.nonveg{background:var(--red);border:1.5px solid #A33030}
+.item-body{padding:12px 14px;flex:1;display:flex;flex-direction:column;gap:5px}
+.item-name{font-family:'Cormorant Garamond',serif;font-size:16px;font-weight:500;color:var(--cream)}
+.item-desc{font-size:10px;color:var(--muted);line-height:1.5;flex:1}
+.item-footer{display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.item-price{font-family:'Cormorant Garamond',serif;font-size:18px;font-weight:400;color:var(--gold)}
+.item-price span{font-size:11px;font-family:'Montserrat',sans-serif}
+.qty-ctrl{display:flex;align-items:center;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.qty-btn{background:none;border:none;cursor:pointer;width:28px;height:28px;font-size:16px;color:var(--gold);display:flex;align-items:center;justify-content:center;transition:background .15s}
+.qty-btn:hover{background:rgba(201,168,76,.1)}
+.qty-num{font-size:12px;font-weight:600;min-width:22px;text-align:center;color:var(--cream)}
+.add-btn{background:transparent;border:1px solid var(--gold);color:var(--gold);border-radius:7px;padding:6px 14px;font-family:'Montserrat',sans-serif;font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.add-btn:hover{background:var(--gold);color:var(--black)}
+.cart-bar{background:var(--deep);border-top:1px solid var(--border);padding:14px 24px;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.cart-left{display:flex;flex-direction:column;gap:2px}
+.cart-label{font-size:8px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
+.cart-count{font-size:13px;font-weight:600;color:var(--cream)}
+.cart-total{font-family:'Cormorant Garamond',serif;font-size:24px;color:var(--gold)}
+.cart-table-tag{font-size:10px;color:var(--muted);letter-spacing:.06em}
+.cart-table-tag strong{color:var(--gold2)}
+
+/* ── PAGE 4: CONFIRM ── */
+.confirm-wrap{flex:1;display:flex;flex-direction:column;align-items:center;padding:40px 24px;gap:24px;background:radial-gradient(ellipse at 50% 0%,#1E1A13 0%,var(--black) 70%);overflow-y:auto}
+.confirm-icon{width:72px;height:72px;border-radius:50%;background:rgba(201,168,76,.1);border:1px solid var(--gold);display:flex;align-items:center;justify-content:center;font-size:32px}
+.confirm-title{font-family:'Cormorant Garamond',serif;font-size:34px;font-weight:300;letter-spacing:.06em;text-align:center}
+.confirm-title em{color:var(--gold);font-style:italic}
+.token-block{text-align:center}
+.token-label{font-size:9px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.token-number{font-family:'Cormorant Garamond',serif;font-size:80px;font-weight:300;color:var(--gold);line-height:1}
+.token-hint{font-size:11px;color:var(--muted);text-align:center;max-width:320px;line-height:1.6;letter-spacing:.04em}
+.meta-row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+.meta-chip{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 16px;font-size:11px;color:var(--muted);letter-spacing:.04em}
+.meta-chip strong{color:var(--cream)}
+.order-table{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);width:100%;max-width:520px;overflow:hidden}
+.order-row{display:flex;align-items:center;justify-content:space-between;padding:11px 18px;border-bottom:1px solid var(--border);font-size:12px}
+.order-row:last-child{border-bottom:none}
+.order-row-name{display:flex;align-items:center;gap:8px;color:var(--cream);font-weight:500}
+.order-row-qty{font-size:10px;color:var(--muted);margin-left:3px}
+.order-row-price{color:var(--gold);font-weight:600}
+.order-total-row{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:var(--surface);border-top:1px solid var(--border)}
+.order-total-row span:first-child{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.order-total-row span:last-child{font-family:'Cormorant Garamond',serif;font-size:22px;color:var(--gold)}
+.confirm-actions{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+
+/* BUTTONS */
+.btn-gold{background:var(--gold);color:var(--black);border:none;border-radius:8px;padding:14px 36px;font-family:'Montserrat',sans-serif;font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.btn-gold:hover{background:var(--gold2)}.btn-gold:disabled{opacity:.3;cursor:not-allowed}
+.btn-outline{background:transparent;color:var(--muted);border:1px solid var(--border);border-radius:8px;padding:12px 24px;font-family:'Montserrat',sans-serif;font-size:11px;font-weight:500;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.btn-outline:hover{border-color:var(--gold);color:var(--gold)}
+.btn-print{background:transparent;color:var(--gold);border:1px solid var(--gold);border-radius:8px;padding:12px 24px;font-family:'Montserrat',sans-serif;font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.btn-print:hover{background:rgba(201,168,76,.1)}
+
+/* TOAST */
+.toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:var(--gold);color:var(--black);padding:11px 24px;border-radius:50px;font-size:12px;font-weight:600;letter-spacing:.06em;opacity:0;pointer-events:none;transition:opacity .3s;z-index:999}
+.toast.show{opacity:1}
+
+/* PRINT RECEIPT */
+@media print {
+  body > *:not(#receiptModal) { display: none !important; }
+  #receiptModal { display: block !important; position: static !important; background: white !important; }
+  .receipt-box { box-shadow: none !important; border: none !important; max-width: 100% !important; }
+  .no-print { display: none !important; }
+}
+.receipt-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:600;align-items:center;justify-content:center;padding:20px}
+.receipt-overlay.open{display:flex}
+.receipt-box{background:#fff;color:#111;border-radius:8px;padding:28px 24px;max-width:340px;width:100%;font-family:'Courier New',monospace;font-size:12px;line-height:1.6;max-height:90vh;overflow-y:auto}
+.receipt-logo{text-align:center;font-size:20px;font-weight:700;letter-spacing:.2em;margin-bottom:2px}
+.receipt-sub{text-align:center;font-size:10px;letter-spacing:.12em;color:#555;margin-bottom:12px}
+.receipt-divider{border:none;border-top:1px dashed #ccc;margin:10px 0}
+.receipt-row{display:flex;justify-content:space-between;margin-bottom:3px}
+.receipt-row.bold{font-weight:700;font-size:13px}
+.receipt-row.total{font-size:14px;font-weight:700;border-top:1px solid #ccc;padding-top:8px;margin-top:6px}
+.receipt-center{text-align:center;font-size:10px;color:#777;margin-top:10px}
+.receipt-token{text-align:center;font-size:32px;font-weight:700;margin:10px 0;letter-spacing:.1em}
+
+/* ── RATE US ── */
+.rate-section{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:24px;width:100%;max-width:520px;display:flex;flex-direction:column;align-items:center;gap:16px}
+.rate-title{font-family:'Cormorant Garamond',serif;font-size:22px;font-weight:300;letter-spacing:.06em;text-align:center}
+.rate-title em{color:var(--gold);font-style:italic}
+.rate-subtitle{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);text-align:center}
+.star-row{display:flex;gap:10px}
+.star-btn{font-size:36px;background:none;border:none;cursor:pointer;transition:transform .15s;filter:grayscale(1) opacity(.35)}
+.star-btn.active,.star-btn:hover{filter:none;transform:scale(1.15)}
+.emoji-row{display:flex;gap:12px}
+.emoji-btn{font-size:28px;background:var(--surface);border:1.5px solid var(--border);border-radius:12px;width:52px;height:52px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .2s}
+.emoji-btn:hover,.emoji-btn.active{border-color:var(--gold);background:#221D12;transform:scale(1.1)}
+.rate-comment{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;font-family:'Montserrat',sans-serif;font-size:12px;color:var(--cream);resize:none;outline:none;transition:border-color .2s}
+.rate-comment:focus{border-color:var(--gold)}
+.rate-comment::placeholder{color:var(--muted)}
+.rate-submitted{display:none;flex-direction:column;align-items:center;gap:10px;padding:12px 0}
+.rate-submitted.show{display:flex}
+.rate-submitted-icon{font-size:40px}
+.rate-submitted-msg{font-size:13px;color:var(--muted);text-align:center;letter-spacing:.04em}
+
+/* Rate Us Modal (post-serve) */
+.rate-modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:700;align-items:center;justify-content:center;padding:24px}
+.rate-modal-overlay.open{display:flex}
+.rate-modal-box{background:var(--card);border:1px solid var(--gold);border-radius:18px;padding:36px 32px;max-width:440px;width:100%;display:flex;flex-direction:column;align-items:center;gap:20px;animation:fadeUp .3s ease}
+@keyframes fadeUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+.rate-modal-title{font-family:'Cormorant Garamond',serif;font-size:28px;font-weight:300;letter-spacing:.06em;text-align:center}
+.rate-modal-title em{color:var(--gold);font-style:italic}
+.rate-modal-sub{font-size:11px;color:var(--muted);text-align:center;letter-spacing:.06em}
+
+@media(max-width:640px){
+  .guests-grid{grid-template-columns:repeat(3,1fr)}
+  .floor-map{grid-template-columns:repeat(4,1fr)}
+  .steps{display:none}
+  .cat-sidebar{width:110px}
+  .items-grid{grid-template-columns:1fr 1fr}
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <div class="logo-main">AAV</div>
+    <div class="logo-sub">Premium Restaurant & Lounge</div>
+  </div>
+  <div class="steps">
+    <div class="step active" id="step1"><div class="step-num">1</div> Guests</div>
+    <div class="step-dash"></div>
+    <div class="step" id="step2"><div class="step-num">2</div> Table</div>
+    <div class="step-dash"></div>
+    <div class="step" id="step3"><div class="step-num">3</div> Menu</div>
+    <div class="step-dash"></div>
+    <div class="step" id="step4"><div class="step-num">4</div> Confirm</div>
+  </div>
+</header>
+
+<!-- PAGE 1: GUESTS -->
+<div class="page active" id="page-guests">
+  <div class="center-wrap">
+    <div class="welcome-block">
+      <h1>Welcome to <em>AAV</em></h1>
+      <p>How many guests are dining today?</p>
+    </div>
+    <div class="guests-grid">
+      <button class="guest-btn" onclick="selectGuests(1,this)">1<span>Guest</span></button>
+      <button class="guest-btn" onclick="selectGuests(2,this)">2<span>Guests</span></button>
+      <button class="guest-btn" onclick="selectGuests(3,this)">3<span>Guests</span></button>
+      <button class="guest-btn" onclick="selectGuests(4,this)">4<span>Guests</span></button>
+      <button class="guest-btn" onclick="selectGuests(5,this)">5<span>Guests</span></button>
+      <button class="guest-btn" onclick="selectGuests(6,this)">6<span>Guests</span></button>
+      <button class="guest-btn" onclick="selectGuests(7,this)">7<span>Guests</span></button>
+      <button class="guest-btn" onclick="selectGuests(8,this)">8+<span>Guests</span></button>
+    </div>
+    <button class="btn-gold" id="guestNextBtn" onclick="goToTable()" disabled>Select Table →</button>
+  </div>
+</div>
+
+<!-- PAGE 2: TABLE -->
+<div class="page" id="page-table">
+  <div class="table-wrap">
+    <div class="section-title">
+      <h2>Choose Your <em style="font-style:italic;color:var(--gold)">Table</em></h2>
+      <p>Select an available seat — couch or chair</p>
+    </div>
+    <div class="legend">
+      <div class="legend-item"><div class="legend-dot couch"></div>Couch / Sofa</div>
+      <div class="legend-item"><div class="legend-dot chair"></div>Chair / Dining</div>
+      <div class="legend-item"><div class="legend-dot free"></div>Available</div>
+      <div class="legend-item"><div class="legend-dot booked"></div>Booked</div>
+    </div>
+    <div class="floor-map" id="floorMap"></div>
+    <div style="display:flex;gap:12px;align-items:center">
+      <button class="btn-outline" onclick="goToGuests()">← Back</button>
+      <button class="btn-gold" id="tableNextBtn" onclick="goToMenu()" disabled>Browse Menu →</button>
+    </div>
+  </div>
+</div>
+
+<!-- PAGE 3: MENU -->
+<div class="page" id="page-menu">
+  <div class="menu-layout">
+    <div class="cat-sidebar">
+      <h3>Menu</h3>
+      <div id="catList"></div>
+    </div>
+    <div class="items-panel">
+      <div class="cat-header">
+        <h2 id="catTitle">Starters</h2>
+        <p id="catDesc">Begin your culinary journey</p>
+      </div>
+      <div class="items-grid" id="itemsGrid"></div>
+    </div>
+  </div>
+  <div class="cart-bar">
+    <div class="cart-left">
+      <div class="cart-label">Your Selection</div>
+      <div class="cart-count" id="cartCount">0 items</div>
+    </div>
+    <div>
+      <div class="cart-table-tag">Table <strong id="cartTableTag">—</strong></div>
+      <div class="cart-total" id="cartTotal">₹0</div>
+    </div>
+    <button class="btn-outline" onclick="goToTable()">← Back</button>
+    <button class="btn-gold" id="reviewBtn" onclick="goToConfirm()" disabled>Review Order</button>
+  </div>
+</div>
+
+<!-- PAGE 4: CONFIRM -->
+<div class="page" id="page-confirm">
+  <div class="confirm-wrap">
+    <div class="confirm-icon">✦</div>
+    <div class="confirm-title">Your order has been <em>placed</em></div>
+    <div class="token-block">
+      <div class="token-label">Token Number</div>
+      <div class="token-number" id="tokenBig">—</div>
+    </div>
+    <div class="token-hint">Please be seated at your table. Our team will serve you shortly.</div>
+    <div class="meta-row">
+      <div class="meta-chip">Token <strong id="tokenDisplay">—</strong></div>
+      <div class="meta-chip">Table <strong id="tableDisplay">—</strong></div>
+      <div class="meta-chip"><strong id="guestDisplay">—</strong> Guests</div>
+      <div class="meta-chip" id="timeDisplay"></div>
+    </div>
+    <div class="order-table" id="orderTable"></div>
+
+    <!-- QR CODE -->
+    <div id="qrBlock" style="width:100%;max-width:520px"></div>
+
+    <!-- RATE US (inline on confirm) -->
+    <div class="rate-section" id="rateSection">
+      <div class="rate-title">How was your <em>experience?</em></div>
+      <div class="rate-subtitle">Rate us while you wait</div>
+      <div class="star-row" id="starRow">
+        <button class="star-btn" onclick="setStar(1)">⭐</button>
+        <button class="star-btn" onclick="setStar(2)">⭐</button>
+        <button class="star-btn" onclick="setStar(3)">⭐</button>
+        <button class="star-btn" onclick="setStar(4)">⭐</button>
+        <button class="star-btn" onclick="setStar(5)">⭐</button>
+      </div>
+      <div class="emoji-row">
+        <button class="emoji-btn" onclick="setMood('😍','Loved it')" title="Loved it">😍</button>
+        <button class="emoji-btn" onclick="setMood('😊','Happy')" title="Happy">😊</button>
+        <button class="emoji-btn" onclick="setMood('😐','Okay')" title="Okay">😐</button>
+        <button class="emoji-btn" onclick="setMood('😞','Disappointed')" title="Disappointed">😞</button>
+      </div>
+      <textarea class="rate-comment" id="rateComment" rows="2" placeholder="Tell us more (optional)…"></textarea>
+      <button class="btn-gold" onclick="submitRating()" id="rateSubmitBtn" disabled>Submit Rating</button>
+      <div class="rate-submitted" id="rateSubmitted">
+        <div class="rate-submitted-icon">🙏</div>
+        <div class="rate-submitted-msg">Thank you for your feedback!<br>We'll keep improving for you.</div>
+      </div>
+    </div>
+
+    <div class="confirm-actions">
+      <button class="btn-print" onclick="printReceipt()">🖨 Print Receipt</button>
+      <button class="btn-gold" onclick="newOrder()">New Order</button>
+    </div>
+  </div>
+</div>
+
+<!-- RATE US MODAL (triggered post-serve) -->
+<div class="rate-modal-overlay" id="rateModal">
+  <div class="rate-modal-box">
+    <div style="font-size:44px">🍽️</div>
+    <div class="rate-modal-title">How was your <em>meal?</em></div>
+    <div class="rate-modal-sub">Your food has been served — we'd love your feedback!</div>
+    <div class="star-row" id="modalStarRow">
+      <button class="star-btn" onclick="setModalStar(1)">⭐</button>
+      <button class="star-btn" onclick="setModalStar(2)">⭐</button>
+      <button class="star-btn" onclick="setModalStar(3)">⭐</button>
+      <button class="star-btn" onclick="setModalStar(4)">⭐</button>
+      <button class="star-btn" onclick="setModalStar(5)">⭐</button>
+    </div>
+    <div class="emoji-row">
+      <button class="emoji-btn" onclick="setModalMood('😍','Loved it')">😍</button>
+      <button class="emoji-btn" onclick="setModalMood('😊','Happy')">😊</button>
+      <button class="emoji-btn" onclick="setModalMood('😐','Okay')">😐</button>
+      <button class="emoji-btn" onclick="setModalMood('😞','Disappointed')">😞</button>
+    </div>
+    <textarea class="rate-comment" id="modalRateComment" rows="2" placeholder="Tell us more (optional)…" style="width:100%"></textarea>
+    <div style="display:flex;gap:10px;width:100%;justify-content:center">
+      <button class="btn-gold" onclick="submitModalRating()" id="modalRateBtn" disabled>Submit</button>
+      <button class="btn-outline" onclick="document.getElementById('rateModal').classList.remove('open')">Skip</button>
+    </div>
+  </div>
+</div>
+
+<!-- BOOKED MODAL -->
+<div class="modal-overlay" id="bookedModal">
+  <div class="modal-box">
+    <div class="modal-icon">🚫</div>
+    <div class="modal-title">Table Booked</div>
+    <div class="modal-msg">Sorry, this table is currently occupied.<br>Please choose another available table.</div>
+    <button class="modal-close" onclick="closeBookedModal()">Choose Another Table</button>
+  </div>
+</div>
+
+<!-- RECEIPT MODAL -->
+<div class="receipt-overlay" id="receiptModal">
+  <div class="receipt-box" id="receiptContent">
+    <!-- filled by JS -->
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ── TABLE LAYOUT ──
+// Types: couch = sofa seating, chair = dining chair, capacity = max guests
+const TABLES = [
+  { num:1,  type:'couch', icon:'🛋️', cap:4,  zone:'Lounge' },
+  { num:2,  type:'couch', icon:'🛋️', cap:4,  zone:'Lounge' },
+  { num:3,  type:'couch', icon:'🛋️', cap:6,  zone:'Lounge' },
+  { num:4,  type:'couch', icon:'🛋️', cap:2,  zone:'Lounge' },
+  { num:5,  type:'couch', icon:'🛋️', cap:4,  zone:'Lounge' },
+  { num:6,  type:'chair', icon:'🪑', cap:2,  zone:'Dining' },
+  { num:7,  type:'chair', icon:'🪑', cap:2,  zone:'Dining' },
+  { num:8,  type:'chair', icon:'🪑', cap:4,  zone:'Dining' },
+  { num:9,  type:'chair', icon:'🪑', cap:4,  zone:'Dining' },
+  { num:10, type:'chair', icon:'🪑', cap:6,  zone:'Dining' },
+  { num:11, type:'chair', icon:'🪑', cap:4,  zone:'Dining' },
+  { num:12, type:'chair', icon:'🪑', cap:2,  zone:'Dining' },
+  { num:13, type:'couch', icon:'🛋️', cap:6,  zone:'VIP' },
+  { num:14, type:'couch', icon:'🛋️', cap:8,  zone:'VIP' },
+  { num:15, type:'chair', icon:'🪑', cap:4,  zone:'Terrace' },
+  { num:16, type:'chair', icon:'🪑', cap:4,  zone:'Terrace' },
+  { num:17, type:'chair', icon:'🪑', cap:6,  zone:'Terrace' },
+  { num:18, type:'couch', icon:'🛋️', cap:4,  zone:'Bar' },
+  { num:19, type:'couch', icon:'🛋️', cap:2,  zone:'Bar' },
+  { num:20, type:'chair', icon:'🪑', cap:4,  zone:'Bar' },
+];
+
+// ── MENU DATA ──
+const MENU = {
+  "Starters":{ icon:"🥗", desc:"Begin your culinary journey", items:[
+    { name:"Mushroom Galette",    desc:"Wild forest mushrooms on crisp pastry, truffle oil & micro herbs",    price:380, veg:true,  emoji:"🍄" },
+    { name:"Tuna Tartare",        desc:"Sashimi-grade tuna, avocado, sesame oil & ponzu gel",                 price:520, veg:false, emoji:"🐟" },
+    { name:"Burrata Caprese",     desc:"Imported burrata, heritage tomatoes, aged balsamic & basil oil",      price:440, veg:true,  emoji:"🧀" },
+    { name:"Chicken Satay",       desc:"Spiced chicken skewers, peanut sauce & pickled cucumber",             price:360, veg:false, emoji:"🍢" },
+    { name:"Paneer Tikka",        desc:"Charred cottage cheese, saffron marinade & mint chutney",             price:320, veg:true,  emoji:"🟡" },
+    { name:"Crispy Calamari",     desc:"Lightly fried squid rings, garlic aioli & lemon zest",                price:460, veg:false, emoji:"🦑" },
+  ]},
+  "Soups & Salads":{ icon:"🥣", desc:"Fresh, light & nourishing", items:[
+    { name:"Tom Kha Gai",         desc:"Coconut galangal soup, lemongrass, kaffir lime & chicken",            price:280, veg:false, emoji:"🍜" },
+    { name:"French Onion Soup",   desc:"Classic caramelised onion broth, gruyere crouton",                   price:300, veg:true,  emoji:"🧅" },
+    { name:"Caesar Salad",        desc:"Romaine, anchovies, Parmesan crisp, house caesar dressing",           price:320, veg:false, emoji:"🥬" },
+    { name:"Watermelon Feta",     desc:"Chilled watermelon, feta, mint oil & toasted pumpkin seeds",         price:290, veg:true,  emoji:"🍉" },
+  ]},
+  "Mains":{ icon:"🍽️", desc:"Chef's signature creations", items:[
+    { name:"Butter Chicken",      desc:"Slow-cooked chicken in rich tomato-butter gravy, with naan",         price:520, veg:false, emoji:"🍗" },
+    { name:"Lamb Rack",           desc:"French-trimmed lamb, mint jus, rosemary potato & glazed carrots",    price:980, veg:false, emoji:"🥩" },
+    { name:"Sea Bass Fillet",     desc:"Pan-seared Chilean sea bass, saffron beurre blanc & asparagus",      price:880, veg:false, emoji:"🐟" },
+    { name:"Dal Makhani",         desc:"Black lentils slow-cooked overnight, cream & smoked butter",         price:380, veg:true,  emoji:"🫘" },
+    { name:"Mushroom Risotto",    desc:"Arborio rice, porcini cream, black truffle shavings & Parmesan",     price:620, veg:true,  emoji:"🍚" },
+    { name:"Paneer Makhani",      desc:"Cottage cheese in velvety tomato-cashew gravy, butter naan",        price:420, veg:true,  emoji:"🟧" },
+  ]},
+  "Breads & Rice":{ icon:"🫓", desc:"Accompaniments & sides", items:[
+    { name:"Garlic Naan",         desc:"Tandoor-baked naan brushed with garlic butter & coriander",          price:80,  veg:true,  emoji:"🫓" },
+    { name:"Laccha Paratha",      desc:"Flaky layered whole wheat paratha from the tandoor",                 price:90,  veg:true,  emoji:"🌾" },
+    { name:"Steamed Basmati",     desc:"Fragrant long-grain basmati rice, lightly seasoned",                 price:120, veg:true,  emoji:"🍚" },
+    { name:"Truffle Fried Rice",  desc:"Wok-tossed jasmine rice, black truffle oil, egg & spring onion",    price:340, veg:false, emoji:"✨" },
+  ]},
+  "Lounge Bites":{ icon:"🍸", desc:"Light bites for the bar & lounge", items:[
+    { name:"Sliders Trio",        desc:"Mini wagyu beef burgers, brioche buns & truffle mayo",               price:580, veg:false, emoji:"🍔" },
+    { name:"Chilli Cheese Toast", desc:"Artisan sourdough, aged cheddar, jalapeño & smoked paprika",        price:280, veg:true,  emoji:"🧀" },
+    { name:"Prawn Cocktail",      desc:"Tiger prawns, Mary Rose sauce, avocado & iceberg lettuce cup",      price:520, veg:false, emoji:"🦐" },
+    { name:"Loaded Nachos",       desc:"Corn tortillas, three-cheese, pico de gallo & sour cream",          price:340, veg:true,  emoji:"🫘" },
+    { name:"Chicken Wings",       desc:"Buffalo glazed wings, blue cheese dip & celery sticks",             price:420, veg:false, emoji:"🍗" },
+  ]},
+  "Beverages":{ icon:"🥂", desc:"Curated drinks & cocktails", items:[
+    { name:"Signature AAV Mocktail", desc:"House blend of passion fruit, ginger, lychee & elderflower",    price:280, veg:true, emoji:"🍹" },
+    { name:"Virgin Mojito",          desc:"Fresh mint, lime, brown sugar & soda water",                     price:220, veg:true, emoji:"🌿" },
+    { name:"Cold Brew Coffee",       desc:"18-hour cold brew, served over ice with oat milk",               price:200, veg:true, emoji:"☕" },
+    { name:"Mango Lassi",            desc:"Alphonso mango, chilled yogurt & a touch of cardamom",          price:180, veg:true, emoji:"🥭" },
+    { name:"Sparkling Water 500ml",  desc:"Chilled mineral water, still or sparkling",                     price:120, veg:true, emoji:"💧" },
+  ]},
+  "Desserts":{ icon:"🍮", desc:"Sweet finales", items:[
+    { name:"Gulab Jamun Cheesecake", desc:"Baked cheesecake with gulab jamun centre & rose petal glaze",  price:380, veg:true, emoji:"🍰" },
+    { name:"Chocolate Fondant",      desc:"Warm dark chocolate lava cake, vanilla bean ice cream",         price:360, veg:true, emoji:"🍫" },
+    { name:"Mango Pannacotta",       desc:"Italian panna cotta, Alphonso mango coulis & pistachio crumb", price:320, veg:true, emoji:"🥭" },
+    { name:"Kulfi Platter",          desc:"Trio of traditional kulfi — rose, pistachio & malai",          price:280, veg:true, emoji:"🍦" },
+  ]}
+};
+
+// ── STATE ──
+let guests = 0, tableNum = 0, cart = {}, tokenCounter = 200;
+let currentCat = Object.keys(MENU)[0];
+window._bookedTables = new Set();
+
+// ── PAGE 1 ──
+function selectGuests(n, el) {
+  guests = n;
+  document.querySelectorAll('.guest-btn').forEach(b => b.classList.remove('selected'));
+  el.classList.add('selected');
+  document.getElementById('guestNextBtn').disabled = false;
+}
+function goToGuests() { setPage('page-guests'); setStep(1); }
+function goToTable()  { setPage('page-table');  setStep(2); renderFloorMap(); }
+
+// ── PAGE 2: TABLE MAP ──
+window._refreshTableMap = function() {
+  if (document.getElementById('page-table').classList.contains('active')) renderFloorMap();
+};
+
+function renderFloorMap() {
+  document.getElementById('floorMap').innerHTML = TABLES.map(t => {
+    const booked = window._bookedTables.has(t.num);
+    const cls = booked ? 'booked' : t.type;
+    const selected = t.num === tableNum;
+    return `
+      <div class="table-slot ${cls} ${selected && !booked ? 'selected' : ''}"
+           onclick="${booked ? 'showBookedModal()' : 'selectTable(' + t.num + ')'}">
+        ${booked ? '<div class="booked-badge">Booked</div>' : ''}
+        <div class="table-icon">${t.icon}</div>
+        <div class="table-num">${t.num}</div>
+        <div class="table-type">${t.type === 'couch' ? 'Couch' : 'Chair'}</div>
+        <div class="table-cap">Up to ${t.cap}</div>
+      </div>`;
+  }).join('');
+}
+
+function selectTable(n) {
+  if (window._bookedTables.has(n)) { showBookedModal(); return; }
+  tableNum = n;
+  document.getElementById('tableNextBtn').disabled = false;
+  renderFloorMap();
+}
+
+function showBookedModal()  { document.getElementById('bookedModal').classList.add('open'); }
+function closeBookedModal() { document.getElementById('bookedModal').classList.remove('open'); }
+
+function goToMenu() {
+  if (!tableNum) return;
+  document.getElementById('cartTableTag').textContent = tableNum;
+  setPage('page-menu'); setStep(3);
+  renderCats(); renderItems(currentCat);
+}
+
+// ── PAGE 3: MENU ──
+function renderCats() {
+  document.getElementById('catList').innerHTML = Object.keys(MENU).map(cat =>
+    `<button class="cat-btn ${cat===currentCat?'active':''}" onclick="switchCat('${cat}')">
+      <span class="cicon">${MENU[cat].icon}</span>${cat}</button>`
+  ).join('');
+}
+function switchCat(cat) { currentCat=cat; renderCats(); renderItems(cat); }
+function key(cat,name)  { return cat+'||'+name; }
+
+function renderItems(cat) {
+  document.getElementById('catTitle').textContent = cat;
+  document.getElementById('catDesc').textContent = MENU[cat].desc;
+  document.getElementById('itemsGrid').innerHTML = MENU[cat].items.map(item => {
+    const k=key(cat,item.name), qty=cart[k]||0;
+    return `<div class="item-card">
+      <div class="item-emoji">${item.emoji}<div class="veg-badge ${item.veg?'veg':'nonveg'}"></div></div>
+      <div class="item-body">
+        <div class="item-name">${item.name}</div>
+        <div class="item-desc">${item.desc}</div>
+        <div class="item-footer">
+          <div class="item-price"><span>₹</span>${item.price}</div>
+          ${qty===0
+            ? `<button class="add-btn" onclick="addItem('${cat}','${item.name}',${item.price})">Add</button>`
+            : `<div class="qty-ctrl">
+                <button class="qty-btn" onclick="changeQty('${cat}','${item.name}',-1)">−</button>
+                <span class="qty-num">${qty}</span>
+                <button class="qty-btn" onclick="changeQty('${cat}','${item.name}',1)">+</button>
+               </div>`}
+        </div>
+      </div></div>`;
+  }).join('');
+}
+function addItem(cat,name,price){ cart[key(cat,name)]=1; updateCart(); renderItems(cat); }
+function changeQty(cat,name,d){
+  const k=key(cat,name); cart[k]=(cart[k]||0)+d;
+  if(cart[k]<=0) delete cart[k];
+  updateCart(); renderItems(cat);
+}
+function updateCart(){
+  let count=0,total=0;
+  for(const [k,qty] of Object.entries(cart)){
+    const [cat,name]=k.split('||');
+    const item=MENU[cat]?.items.find(i=>i.name===name);
+    if(item){count+=qty;total+=item.price*qty;}
+  }
+  document.getElementById('cartCount').textContent=count+' item'+(count!==1?'s':'');
+  document.getElementById('cartTotal').textContent='₹'+total.toLocaleString('en-IN');
+  document.getElementById('reviewBtn').disabled=count===0;
+}
+
+// ── PAGE 4: CONFIRM ──
+let _lastOrder = null;
+async function goToConfirm(){
+  if(!Object.keys(cart).length) return;
+  const token=++tokenCounter, now=new Date();
+  let items=[],total=0;
+  for(const [k,qty] of Object.entries(cart)){
+    const [cat,name]=k.split('||');
+    const item=MENU[cat]?.items.find(i=>i.name===name);
+    if(item){items.push({name:item.name,qty,price:item.price,veg:item.veg,cat});total+=item.price*qty;}
+  }
+  const t=TABLES.find(t=>t.num===tableNum);
+  _lastOrder={token,guests,tableNum,tableType:t?.type||'chair',zone:t?.zone||'',items,total,now,statusUrl:null,orderId:null};
+
+  // ── Show the page immediately — don't wait for Firestore ──
+  document.getElementById('tokenBig').textContent='#'+token;
+  document.getElementById('tokenDisplay').textContent='#'+token;
+  document.getElementById('tableDisplay').textContent=tableNum;
+  document.getElementById('guestDisplay').textContent=guests;
+  document.getElementById('timeDisplay').textContent=now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  document.getElementById('orderTable').innerHTML=
+    items.map(it=>`<div class="order-row">
+      <div class="order-row-name">
+        <div class="veg-badge ${it.veg?'veg':'nonveg'}" style="position:static;width:9px;height:9px;flex-shrink:0"></div>
+        ${it.name}<span class="order-row-qty">× ${it.qty}</span>
+      </div>
+      <div class="order-row-price">₹${(it.price*it.qty).toLocaleString('en-IN')}</div>
+    </div>`).join('')+
+    `<div class="order-total-row"><span>Total Amount</span><span>₹${total.toLocaleString('en-IN')}</span></div>`;
+  setPage('page-confirm'); setStep(4);
+  showToast('Order placed! ✦');
+
+  // ── Save to Firestore in background ──
+  try{
+    if(window._db){
+      const docRef=await window._addDoc(window._collection(window._db,'orders'),{
+        token,guests,table:tableNum,tableType:t?.type||'chair',zone:t?.zone||'',
+        items,total,status:'pending',createdAt:window._serverTimestamp()
+      });
+      _lastOrder.orderId=docRef.id;
+      _lastOrder.statusUrl='https://aavtrack.netlify.app?id='+docRef.id;
+      renderQR();
+      if(window._watchForServed) window._watchForServed(token);
+    } else {
+      // Firebase not ready yet — retry once after 2s
+      setTimeout(async()=>{
+        try{
+          if(window._db){
+            const docRef=await window._addDoc(window._collection(window._db,'orders'),{
+              token,guests,table:tableNum,tableType:t?.type||'chair',zone:t?.zone||'',
+              items,total,status:'pending',createdAt:window._serverTimestamp()
+            });
+            _lastOrder.orderId=docRef.id;
+            _lastOrder.statusUrl='https://aavtrack.netlify.app?id='+docRef.id;
+            renderQR();
+            if(window._watchForServed) window._watchForServed(token);
+          }
+        }catch(e2){console.warn('Firestore retry:',e2);}
+      },2000);
+    }
+  }catch(e){console.warn('Firestore:',e);}
+}
+
+function renderQR(){
+  const url = _lastOrder?.statusUrl;
+  if(!url) return;
+  const qrEl = document.getElementById('qrBlock');
+  if(!qrEl) return;
+  // Use QR Server API — free, no key needed
+  const qrSrc = 'https://api.qrserver.com/v1/create-qr-code/?size=160x160&color=C9A84C&bgcolor=1A1A13&data='+encodeURIComponent(url);
+  qrEl.innerHTML=`
+    <div style="text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px">
+      <div style="font-size:9px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)">Track Your Order</div>
+      <div style="background:#1A1A13;border:1px solid var(--border);border-radius:10px;padding:10px;display:inline-block">
+        <img src="${qrSrc}" width="140" height="140" style="display:block;border-radius:6px" alt="QR Code"/>
+      </div>
+      <div style="font-size:10px;color:var(--muted);letter-spacing:.04em">Scan to track your order live on your phone</div>
+    </div>`;
+  _lastOrder._qrSrc = qrSrc;
+}
+
+// ── PRINT & DOWNLOAD RECEIPT ──
+function printReceipt(){
+  if(!_lastOrder) return;
+  const o=_lastOrder;
+  const now=o.now;
+  const dateStr=now.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
+  const timeStr=now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  const t=TABLES.find(t=>t.num===o.tableNum);
+
+  let rows=o.items.map(it=>`
+    <div class="receipt-row"><span>${it.name} x${it.qty}</span><span>₹${(it.price*it.qty).toLocaleString('en-IN')}</span></div>`).join('');
+
+  document.getElementById('receiptContent').innerHTML=`
+    <div class="receipt-logo">AAV</div>
+    <div class="receipt-sub">PREMIUM RESTAURANT & LOUNGE</div>
+    <hr class="receipt-divider">
+    <div class="receipt-row"><span>Date</span><span>${dateStr}</span></div>
+    <div class="receipt-row"><span>Time</span><span>${timeStr}</span></div>
+    <div class="receipt-row"><span>Table</span><span>#${o.tableNum} · ${t?.type==='couch'?'Couch':'Chair'} · ${t?.zone||''}</span></div>
+    <div class="receipt-row"><span>Guests</span><span>${o.guests}</span></div>
+    <hr class="receipt-divider">
+    <div class="receipt-row bold"><span>ITEM</span><span>AMOUNT</span></div>
+    <hr class="receipt-divider">
+    ${rows}
+    <div class="receipt-row total"><span>TOTAL</span><span>₹${o.total.toLocaleString('en-IN')}</span></div>
+    <hr class="receipt-divider">
+    <div class="receipt-token">#${o.token}</div>
+    <div class="receipt-center">Token Number — show to staff if needed</div>
+    <hr class="receipt-divider">
+    <div class="receipt-center">Thank you for dining at AAV<br>We hope to see you again soon ✦</div>
+    ${_lastOrder?.statusUrl ? `
+    <hr class="receipt-divider">
+    <div style="text-align:center;margin:8px 0">
+      <div style="font-size:10px;color:#777;margin-bottom:6px;letter-spacing:.06em">TRACK YOUR ORDER LIVE</div>
+      <img src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(_lastOrder.statusUrl)}" width="120" height="120" style="border-radius:4px" alt="Track order QR"/>
+      <div style="font-size:9px;color:#aaa;margin-top:4px">Scan with your phone</div>
+    </div>` : ''}
+    <br>
+    <div style="text-align:center;margin-top:8px;display:flex;gap:8px;justify-content:center" class="no-print">
+      <button onclick="window.print()" style="background:#111;color:#C9A84C;border:1px solid #C9A84C;padding:10px 18px;border-radius:6px;font-size:11px;cursor:pointer;font-weight:600;letter-spacing:.06em">🖨 Print</button>
+      <button onclick="downloadReceiptPNG()" style="background:#C9A84C;color:#111;border:none;padding:10px 18px;border-radius:6px;font-size:11px;cursor:pointer;font-weight:600;letter-spacing:.06em">⬇ Download</button>
+      <button onclick="document.getElementById('receiptModal').classList.remove('open')" style="background:#eee;border:none;padding:10px 18px;border-radius:6px;font-size:11px;cursor:pointer">Close</button>
+    </div>`;
+  document.getElementById('receiptModal').classList.add('open');
+}
+
+function downloadReceiptPNG(){
+  if(!_lastOrder) return;
+  const o=_lastOrder;
+  const now=o.now;
+  const dateStr=now.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
+  const timeStr=now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  const t=TABLES.find(t=>t.num===o.tableNum);
+
+  // ── Canvas receipt ──
+  const W=520, PAD=36, LINE=22, SMALL=14, MED=16;
+  const rows=o.items;
+
+  // Calculate height dynamically
+  const totalLines = 14 + rows.length + 3;
+  const H = PAD*2 + totalLines*LINE + 120;
+
+  const canvas=document.createElement('canvas');
+  canvas.width=W; canvas.height=H;
+  const ctx=canvas.getContext('2d');
+
+  // Background
+  ctx.fillStyle='#FFFFFF';
+  ctx.fillRect(0,0,W,H);
+
+  // Dashed border
+  ctx.setLineDash([6,4]);
+  ctx.strokeStyle='#DDDDDD';
+  ctx.lineWidth=1.5;
+  ctx.strokeRect(12,12,W-24,H-24);
+  ctx.setLineDash([]);
+
+  let y=PAD+20;
+
+  // Helper functions
+  function dline(col='#CCCCCC'){
+    ctx.save();
+    ctx.setLineDash([5,4]);
+    ctx.strokeStyle=col;
+    ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(PAD,y); ctx.lineTo(W-PAD,y); ctx.stroke();
+    ctx.restore();
+    y+=LINE;
+  }
+  function row2(left,right,size=SMALL,bold=false,color='#222222'){
+    ctx.font=(bold?'bold ':'')+size+'px "Courier New", monospace';
+    ctx.fillStyle=color;
+    ctx.fillText(left,PAD,y);
+    const rw=ctx.measureText(right).width;
+    ctx.fillText(right,W-PAD-rw,y);
+    y+=LINE;
+  }
+  function center(text,size=SMALL,bold=false,color='#222222'){
+    ctx.font=(bold?'bold ':'')+size+'px "Courier New", monospace';
+    ctx.fillStyle=color;
+    const tw=ctx.measureText(text).width;
+    ctx.fillText(text,(W-tw)/2,y);
+    y+=LINE;
+  }
+
+  // Logo
+  ctx.font='bold 32px "Courier New", monospace';
+  ctx.fillStyle='#111111';
+  const logoW=ctx.measureText('AAV').width;
+  ctx.fillText('AAV',(W-logoW)/2,y); y+=38;
+
+  ctx.font='11px "Courier New", monospace';
+  ctx.fillStyle='#888888';
+  const subW=ctx.measureText('PREMIUM RESTAURANT & LOUNGE').width;
+  ctx.fillText('PREMIUM RESTAURANT & LOUNGE',(W-subW)/2,y); y+=LINE+6;
+
+  dline();
+  row2('Date', dateStr);
+  row2('Time', timeStr);
+  row2('Table', '#'+o.tableNum+' · '+(t?.type==='couch'?'Couch':'Chair')+' · '+(t?.zone||''));
+  row2('Guests', String(o.guests));
+  y+=4; dline(); y+=4;
+
+  row2('ITEM','AMOUNT',SMALL,true);
+  dline();
+
+  rows.forEach(it=>{
+    const label=it.name+' x'+it.qty;
+    const amt='Rs.'+( it.price*it.qty).toLocaleString('en-IN');
+    row2(label,amt,SMALL,false,'#333333');
+  });
+
+  y+=4; dline(); y+=4;
+  row2('TOTAL','Rs.'+o.total.toLocaleString('en-IN'),MED,true,'#111111');
+  y+=8; dline(); y+=10;
+
+  // Token number big
+  ctx.font='bold 52px "Courier New", monospace';
+  ctx.fillStyle='#111111';
+  const tokW=ctx.measureText('#'+o.token).width;
+  ctx.fillText('#'+o.token,(W-tokW)/2,y); y+=58;
+
+  ctx.font='11px "Courier New", monospace';
+  ctx.fillStyle='#888888';
+  const thW=ctx.measureText('TOKEN NUMBER').width;
+  ctx.fillText('TOKEN NUMBER',(W-thW)/2,y); y+=LINE+8;
+
+  dline('#DDDDDD'); y+=6;
+  center('Thank you for dining at AAV',SMALL,false,'#555555'); y+=2;
+  center('We hope to see you again soon',SMALL,false,'#888888');
+  y+=16;
+
+  // QR code on PNG if we have a status URL
+  const doDownload = () => {
+    const link=document.createElement('a');
+    link.download='AAV-Receipt-Token'+o.token+'.png';
+    link.href=canvas.toDataURL('image/png');
+    link.click();
+    showToast('Receipt downloaded! ✦');
+  };
+
+  if(_lastOrder?.statusUrl){
+    // Draw QR label
+    ctx.font='10px "Courier New", monospace';
+    ctx.fillStyle='#888888';
+    const ql=ctx.measureText('SCAN TO TRACK YOUR ORDER').width;
+    ctx.fillText('SCAN TO TRACK YOUR ORDER',(W-ql)/2,y); y+=16;
+
+    const qrImg=new Image();
+    const qrSize=110;
+    qrImg.crossOrigin='anonymous';
+    qrImg.onload=()=>{
+      ctx.drawImage(qrImg,(W-qrSize)/2,y,qrSize,qrSize);
+      doDownload();
+    };
+    qrImg.onerror=doDownload;
+    qrImg.src='https://api.qrserver.com/v1/create-qr-code/?size='+qrSize+'x'+qrSize+'&data='+encodeURIComponent(_lastOrder.statusUrl);
+  } else {
+    doDownload();
+  }
+}
+
+function newOrder(){
+  cart={};guests=0;tableNum=0;_lastOrder=null;
+  ratingState={stars:0,mood:'',moodLabel:''};
+  modalRatingState={stars:0,mood:'',moodLabel:''};
+  document.querySelectorAll('.guest-btn').forEach(b=>b.classList.remove('selected'));
+  document.getElementById('guestNextBtn').disabled=true;
+  document.getElementById('tableNextBtn').disabled=true;
+  updateCart();
+  setPage('page-guests'); setStep(1);
+}
+
+// ── RATING (inline on confirm page) ──
+let ratingState = {stars:0, mood:'', moodLabel:''};
+let modalRatingState = {stars:0, mood:'', moodLabel:''};
+
+function setStar(n){
+  ratingState.stars=n;
+  document.querySelectorAll('#starRow .star-btn').forEach((b,i)=>{
+    b.classList.toggle('active', i<n);
+  });
+  checkRateReady();
+}
+function setMood(emoji, label){
+  ratingState.mood=emoji; ratingState.moodLabel=label;
+  document.querySelectorAll('.rate-section .emoji-btn').forEach(b=>{
+    b.classList.toggle('active', b.textContent.trim()===emoji);
+  });
+  checkRateReady();
+}
+function checkRateReady(){
+  const btn=document.getElementById('rateSubmitBtn');
+  if(btn) btn.disabled = !(ratingState.stars>0 && ratingState.mood);
+}
+async function submitRating(){
+  if(!ratingState.stars || !ratingState.mood) return;
+  const comment=document.getElementById('rateComment')?.value||'';
+  try{
+    if(window._saveRating){
+      await window._saveRating({
+        token:_lastOrder?.token||0,
+        table:_lastOrder?.tableNum||0,
+        guests:_lastOrder?.guests||0,
+        stars:ratingState.stars,
+        mood:ratingState.mood,
+        moodLabel:ratingState.moodLabel,
+        comment,
+        stage:'order-placed'
+      });
+    }
+  }catch(e){console.warn('Rating save:',e);}
+  document.getElementById('rateSection').querySelector('.rate-submitted').classList.add('show');
+  document.getElementById('rateSubmitBtn').style.display='none';
+  document.querySelectorAll('#rateSection .star-btn, #rateSection .emoji-btn, #rateComment').forEach(el=>el.disabled=true);
+  showToast('Thank you for your feedback! ✦');
+}
+
+// ── POST-SERVE RATING MODAL ──
+window._showPostServeRating = function(){
+  modalRatingState={stars:0,mood:'',moodLabel:''};
+  document.querySelectorAll('#modalStarRow .star-btn').forEach(b=>b.classList.remove('active'));
+  document.querySelectorAll('.rate-modal-box .emoji-btn').forEach(b=>b.classList.remove('active'));
+  const mc=document.getElementById('modalRateComment'); if(mc) mc.value='';
+  const mb=document.getElementById('modalRateBtn'); if(mb) mb.disabled=true;
+  document.getElementById('rateModal').classList.add('open');
+};
+function setModalStar(n){
+  modalRatingState.stars=n;
+  document.querySelectorAll('#modalStarRow .star-btn').forEach((b,i)=>b.classList.toggle('active',i<n));
+  checkModalReady();
+}
+function setModalMood(emoji,label){
+  modalRatingState.mood=emoji; modalRatingState.moodLabel=label;
+  document.querySelectorAll('.rate-modal-box .emoji-btn').forEach(b=>b.classList.toggle('active',b.textContent.trim()===emoji));
+  checkModalReady();
+}
+function checkModalReady(){
+  const btn=document.getElementById('modalRateBtn');
+  if(btn) btn.disabled=!(modalRatingState.stars>0 && modalRatingState.mood);
+}
+async function submitModalRating(){
+  if(!modalRatingState.stars||!modalRatingState.mood) return;
+  const comment=document.getElementById('modalRateComment')?.value||'';
+  try{
+    if(window._saveRating){
+      await window._saveRating({
+        token:_lastOrder?.token||0,
+        table:_lastOrder?.tableNum||0,
+        guests:_lastOrder?.guests||0,
+        stars:modalRatingState.stars,
+        mood:modalRatingState.mood,
+        moodLabel:modalRatingState.moodLabel,
+        comment,
+        stage:'post-served'
+      });
+    }
+  }catch(e){console.warn('Modal rating:',e);}
+  document.getElementById('rateModal').classList.remove('open');
+  showToast('Thank you for dining with us! ✦');
+}
+
+// ── UTILS ──
+function setPage(id){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+}
+function setStep(n){
+  [1,2,3,4].forEach(i=>{
+    const el=document.getElementById('step'+i);
+    if(el) el.className='step'+(i<n?' done':i===n?' active':'');
+  });
+}
+function showToast(msg){
+  const t=document.getElementById('toast');
+  t.textContent=msg; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'),3000);
+}
+</script>
+</body>
+</html>

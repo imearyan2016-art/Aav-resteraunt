@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AAV Kitchen Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300&family=Montserrat:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, query, orderBy, onSnapshot, doc, getDoc, updateDoc, serverTimestamp, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  const firebaseConfig = {
+    apiKey: "AIzaSyAkgJhmtWASCpesNpC0qYWytTrrmIkCMVU",
+    authDomain: "aavfood.firebaseapp.com",
+    projectId: "aavfood",
+    storageBucket: "aavfood.firebasestorage.app",
+    messagingSenderId: "727877574347",
+    appId: "1:727877574347:web:a02d29e510c286efcdc54e"
+  };
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // All active orders — no orderBy to avoid composite index requirement
+  const q = query(collection(db,'orders'), where('status','in',['pending','preparing','served']));
+  onSnapshot(q, snap => {
+    const orders = [];
+    snap.forEach(d => orders.push({ id: d.id, ...d.data() }));
+    orders.sort((a,b) => {
+      const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return ta - tb;
+    });
+    window._renderOrders(orders);
+    window._updateStats(orders);
+    window._renderPayOrders(orders);
+  }, err => console.error('Orders listener error:', err.code, err.message));
+
+  // Separate listener for PAID orders → revenue
+  const paidQ = query(collection(db,'orders'), where('status','==','paid'));
+  onSnapshot(paidQ, snap => {
+    let revenue = 0;
+    snap.forEach(d => { revenue += (d.data().total || 0); });
+    const el = document.getElementById('statRevenue');
+    if(el) el.textContent = '₹' + revenue.toLocaleString('en-IN');
+  }, err => console.error('Paid listener error:', err.code, err.message));
+
+  // Ratings — no orderBy
+  const rq = query(collection(db,'ratings'));
+  onSnapshot(rq, snap => {
+    const r = [];
+    snap.forEach(d => r.push({ id:d.id, ...d.data() }));
+    r.sort((a,b) => {
+      const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return tb - ta;
+    });
+    window._renderRatings(r);
+  }, err => console.error('Ratings listener error:', err.code, err.message));
+
+  window._markServed    = async id => await updateDoc(doc(db,'orders',id),{ status:'served', servedAt:serverTimestamp() });
+  window._markPreparing = async id => await updateDoc(doc(db,'orders',id),{ status:'preparing' });
+  window._markPaid      = async id => await updateDoc(doc(db,'orders',id),{ status:'paid', paidAt:serverTimestamp() });
+  window._markItemDone  = async (orderId, itemIndex, done) => {
+    const orderRef = doc(db,'orders',orderId);
+    const orderSnap = await getDoc(orderRef);
+    if(!orderSnap.exists()) return;
+    let finished = [...(orderSnap.data().finishedItems || [])];
+    if(done){ if(!finished.includes(itemIndex)) finished.push(itemIndex); }
+    else { finished = finished.filter(i => i !== itemIndex); }
+    await updateDoc(orderRef, { finishedItems: finished });
+  };
+</script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#080C0A;--deep:#0C1210;--surface:#111915;--card:#151F1A;
+  --border:#1E2E25;--gold:#C9A84C;--gold2:#E8C96B;--green:#2ECC71;
+  --green2:#27AE60;--amber:#F39C12;--red:#E74C3C;--cream:#D5E8DC;
+  --muted:#4A6B56;--radius:12px;
+}
+body{font-family:'Montserrat',sans-serif;background:var(--bg);color:var(--cream);min-height:100vh;display:flex;flex-direction:column}
+
+/* HEADER */
+header{background:var(--deep);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100}
+.h-title{font-family:'Cormorant Garamond',serif;font-size:22px;font-weight:300;color:var(--green);letter-spacing:.12em}
+.h-sub{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.live-dot{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+.pulse{width:10px;height:10px;border-radius:50%;background:var(--green);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.8)}}
+
+/* STATS BAR */
+.stats-bar{background:var(--surface);border-bottom:1px solid var(--border);padding:11px 24px;display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+.stat-item{display:flex;flex-direction:column;gap:2px}
+.stat-val{font-family:'Cormorant Garamond',serif;font-size:24px;font-weight:300;color:var(--cream);line-height:1}
+.stat-val.green{color:var(--green)}.stat-val.amber{color:var(--amber)}.stat-val.gold{color:var(--gold)}
+.stat-label{font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.stat-divider{width:1px;height:28px;background:var(--border)}
+
+/* TABLE STATUS */
+.table-status-bar{background:var(--deep);border-bottom:1px solid var(--border);padding:10px 24px}
+.ts-label{font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+.tables-row{display:flex;flex-wrap:wrap;gap:6px}
+.table-pill{display:flex;align-items:center;gap:4px;padding:4px 10px;border-radius:50px;font-size:10px;font-weight:600;border:1px solid transparent;transition:all .3s}
+.table-pill.free{background:rgba(46,204,113,.06);border-color:rgba(46,204,113,.15);color:var(--muted)}
+.table-pill.occupied-couch{background:rgba(201,168,76,.1);border-color:var(--gold);color:var(--gold)}
+.table-pill.occupied-chair{background:rgba(243,156,18,.08);border-color:var(--amber);color:var(--amber)}
+.table-pill.preparing{background:rgba(231,76,60,.08);border-color:var(--red);color:var(--red)}
+.table-pill .t-icon{font-size:11px}
+
+/* TAB BAR */
+.tab-bar{display:flex;border-bottom:1px solid var(--border);background:var(--deep)}
+.tab-btn{background:none;border:none;border-bottom:2px solid transparent;padding:12px 20px;font-family:'Montserrat',sans-serif;font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);cursor:pointer;transition:all .2s}
+.tab-btn.active{color:var(--green);border-bottom-color:var(--green)}
+.tab-btn:hover{color:var(--cream)}
+
+/* MAIN */
+main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.tab-panel{display:none;flex:1;overflow-y:auto;padding:20px 24px}
+.tab-panel.active{display:block}
+
+/* FILTER TABS */
+.filter-tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
+.filter-tab{background:transparent;border:1px solid var(--border);color:var(--muted);border-radius:50px;padding:5px 14px;font-family:'Montserrat',sans-serif;font-size:10px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.filter-tab.active,.filter-tab:hover{border-color:var(--green);color:var(--green);background:rgba(46,204,113,.07)}
+
+/* ORDER CARDS */
+.orders-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:60px 24px;gap:12px;color:var(--muted);text-align:center;grid-column:1/-1}
+.empty-icon{font-size:40px;opacity:.35}
+.empty-msg{font-size:13px;letter-spacing:.04em}
+.order-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;animation:slideIn .3s ease}
+@keyframes slideIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.order-card.is-new{border-color:var(--green)}
+.order-card.is-preparing{border-color:var(--amber)}
+.card-head{padding:11px 14px;display:flex;align-items:flex-start;justify-content:space-between;border-bottom:1px solid var(--border)}
+.card-token{font-family:'Cormorant Garamond',serif;font-size:28px;font-weight:300;color:var(--green);line-height:1}
+.card-token-lbl{font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.card-right{text-align:right;display:flex;flex-direction:column;gap:4px;align-items:flex-end}
+.status-badge{display:inline-block;padding:2px 8px;border-radius:50px;font-size:8px;font-weight:700;letter-spacing:.1em;text-transform:uppercase}
+.status-badge.new{background:rgba(46,204,113,.15);color:var(--green)}
+.status-badge.preparing{background:rgba(243,156,18,.15);color:var(--amber)}
+.card-time{font-size:10px;color:var(--muted)}
+.table-strip{padding:7px 14px;display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.2);border-bottom:1px solid var(--border)}
+.table-strip-num{font-family:'Cormorant Garamond',serif;font-size:18px;color:var(--gold);font-weight:300}
+.table-strip-detail{display:flex;flex-direction:column;gap:1px}
+.table-strip-type{font-size:8px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.table-strip-zone{font-size:10px;color:var(--cream);font-weight:500}
+.table-strip-guests{margin-left:auto;font-size:10px;color:var(--muted)}
+.seat-icon{font-size:16px}
+.card-items{padding:3px 0}
+.card-item{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;border-bottom:1px solid rgba(30,46,37,.5);font-size:12px}
+.card-item:last-child{border-bottom:none}
+.card-item-name{color:var(--cream);font-weight:500;display:flex;align-items:center;gap:6px}
+.veg-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.veg-dot.veg{background:#27AE60}.veg-dot.nonveg{background:#E74C3C}
+.card-item-qty{background:var(--surface);color:var(--green);border-radius:4px;padding:2px 8px;font-size:10px;font-weight:700}
+.card-total{padding:8px 14px;background:var(--surface);border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}
+.card-total-amt{font-family:'Cormorant Garamond',serif;font-size:16px;color:var(--gold)}
+.card-actions{padding:10px 14px;display:flex;gap:8px;background:var(--deep);border-top:1px solid var(--border)}
+.btn-serve{flex:1;background:var(--green2);color:#fff;border:none;border-radius:7px;padding:9px;font-family:'Montserrat',sans-serif;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.btn-serve:hover{background:var(--green)}
+.btn-prep{flex:1;background:transparent;color:var(--amber);border:1px solid var(--amber);border-radius:7px;padding:9px;font-family:'Montserrat',sans-serif;font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.btn-prep:hover{background:rgba(243,156,18,.1)}
+.btn-prep.done{background:rgba(243,156,18,.12);cursor:default}
+
+/* Item finish button */
+.item-finish-btn{background:none;border:1px solid var(--border);border-radius:5px;color:var(--muted);font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;cursor:pointer;transition:all .2s;white-space:nowrap}
+.item-finish-btn:hover{border-color:var(--green);color:var(--green)}
+.item-finish-btn.done{background:rgba(46,204,113,.12);border-color:var(--green);color:var(--green)}
+.card-item{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;border-bottom:1px solid rgba(30,46,37,.5);font-size:12px;gap:8px}
+
+/* ── PAY TAB ── */
+.pay-layout{display:flex;gap:20px;height:100%}
+
+/* Order list */
+.pay-list{width:320px;flex-shrink:0;display:flex;flex-direction:column;gap:10px}
+.pay-list-head{font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);padding-bottom:8px;border-bottom:1px solid var(--border)}
+.pay-order-row{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px;cursor:pointer;display:flex;align-items:center;gap:12px;transition:all .2s}
+.pay-order-row:hover{border-color:var(--gold)}
+.pay-order-row.selected{border-color:var(--gold);background:#1A1E14;box-shadow:0 0 0 1px var(--gold)}
+.pay-order-row.is-paid{opacity:.5;cursor:default}
+.por-token{font-family:'Cormorant Garamond',serif;font-size:22px;color:var(--gold);min-width:48px}
+.por-info{flex:1}
+.por-table{font-size:11px;font-weight:600;color:var(--cream)}
+.por-meta{font-size:10px;color:var(--muted);margin-top:2px}
+.por-amt{font-family:'Cormorant Garamond',serif;font-size:16px;color:var(--gold2)}
+.status-pip{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.status-pip.served{background:var(--green)}.status-pip.pending{background:var(--amber)}.status-pip.preparing{background:var(--red)}.status-pip.paid{background:var(--muted)}
+
+/* Detail + PIN */
+.pay-detail{flex:1;display:flex;flex-direction:column;gap:16px;overflow-y:auto}
+.pay-detail-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);gap:10px}
+.pay-detail-empty-icon{font-size:44px;opacity:.3}
+
+.pay-order-summary{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.pos-head{padding:14px 18px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border)}
+.pos-token{font-family:'Cormorant Garamond',serif;font-size:36px;color:var(--gold);font-weight:300;line-height:1}
+.pos-meta{text-align:right;display:flex;flex-direction:column;gap:4px}
+.pos-chips{display:flex;gap:8px;padding:10px 18px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.pos-chip{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:5px 12px;font-size:10px;color:var(--muted)}
+.pos-chip strong{color:var(--cream)}
+.pos-item{display:flex;justify-content:space-between;align-items:center;padding:9px 18px;border-bottom:1px solid var(--border);font-size:12px}
+.pos-item:last-of-type{border-bottom:none}
+.pos-item-name{display:flex;align-items:center;gap:7px;color:var(--cream);font-weight:500}
+.pos-item-price{color:var(--gold);font-weight:600}
+.pos-total{display:flex;justify-content:space-between;align-items:center;padding:13px 18px;background:var(--surface);border-top:2px solid var(--border)}
+.pos-total-lbl{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.pos-total-amt{font-family:'Cormorant Garamond',serif;font-size:28px;color:var(--gold)}
+
+/* PIN BOX */
+.pin-box{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:20px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.pin-box-title{font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.pin-amount{font-family:'Cormorant Garamond',serif;font-size:38px;color:var(--gold);line-height:1}
+.pin-amount-lbl{font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.pin-dots{display:flex;gap:10px}
+.pin-dot{width:13px;height:13px;border-radius:50%;border:2px solid var(--border);transition:all .2s}
+.pin-dot.filled{background:var(--gold);border-color:var(--gold);box-shadow:0 0 6px rgba(201,168,76,.4)}
+.pin-dot.error{background:var(--red);border-color:var(--red)}
+.pin-dot.ok{background:var(--green);border-color:var(--green)}
+.pin-error{font-size:10px;color:var(--red);letter-spacing:.04em;min-height:14px;text-align:center}
+.pin-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:240px;width:100%}
+.pin-btn{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:13px;font-family:'Cormorant Garamond',serif;font-size:22px;font-weight:300;color:var(--cream);cursor:pointer;transition:all .18s;text-align:center}
+.pin-btn:hover{background:#1A2218;border-color:var(--gold);color:var(--gold)}
+.pin-btn:active{transform:scale(.94)}
+.pin-btn.del{font-family:'Montserrat',sans-serif;font-size:13px;color:var(--muted)}
+.pin-btn.zero{grid-column:2}
+
+/* Success state */
+.pay-success{display:none;flex-direction:column;align-items:center;gap:12px;padding:20px;text-align:center}
+.pay-success.show{display:flex}
+.pay-success-icon{width:64px;height:64px;border-radius:50%;background:rgba(46,204,113,.1);border:1px solid var(--green);display:flex;align-items:center;justify-content:center;font-size:28px}
+.pay-success-title{font-family:'Cormorant Garamond',serif;font-size:26px;color:var(--green)}
+.pay-success-amt{font-family:'Cormorant Garamond',serif;font-size:38px;color:var(--gold)}
+.pay-success-hint{font-size:11px;color:var(--muted);line-height:1.6}
+
+/* RATINGS TAB */
+.ratings-summary{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.rat-stat{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:13px 17px;display:flex;flex-direction:column;gap:3px}
+.rat-stat-val{font-family:'Cormorant Garamond',serif;font-size:28px;font-weight:300;line-height:1}
+.rat-stat-val.gold{color:var(--gold)}.rat-stat-val.green{color:var(--green)}
+.rat-stat-lbl{font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.rating-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:13px 16px;margin-bottom:10px;display:flex;flex-direction:column;gap:6px}
+.rc-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rc-stars{font-size:14px;letter-spacing:1px}
+.rc-meta{font-size:10px;color:var(--muted)}
+.rc-body{display:flex;align-items:center;gap:10px}
+.rc-mood{font-size:22px}
+.rc-comment{font-size:12px;color:var(--cream);line-height:1.5;font-style:italic;flex:1}
+.rc-tag{font-size:8px;letter-spacing:.1em;text-transform:uppercase;padding:3px 8px;border-radius:4px;background:rgba(46,204,113,.1);color:var(--green)}
+.rc-tag.post{background:rgba(201,168,76,.1);color:var(--gold)}
+
+/* CLOCK */
+.clock-bar{background:var(--deep);border-top:1px solid var(--border);padding:8px 24px;display:flex;justify-content:space-between;align-items:center}
+.clock{font-family:'Cormorant Garamond',serif;font-size:16px;color:var(--muted)}
+
+@keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-7px)}40%{transform:translateX(7px)}60%{transform:translateX(-5px)}80%{transform:translateX(5px)}}
+@media(max-width:700px){.pay-layout{flex-direction:column}.pay-list{width:100%}}
+@media(max-width:600px){.stats-bar{gap:12px}.orders-grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <div class="h-title">AAV · Staff Dashboard</div>
+    <div class="h-sub">Premium Restaurant & Lounge</div>
+  </div>
+  <div class="live-dot"><div class="pulse"></div>Live</div>
+</header>
+
+<div class="stats-bar">
+  <div class="stat-item"><div class="stat-val green" id="statPending">0</div><div class="stat-label">Pending</div></div>
+  <div class="stat-divider"></div>
+  <div class="stat-item"><div class="stat-val amber" id="statPreparing">0</div><div class="stat-label">Preparing</div></div>
+  <div class="stat-divider"></div>
+  <div class="stat-item"><div class="stat-val" id="statServed">0</div><div class="stat-label">Served</div></div>
+  <div class="stat-divider"></div>
+  <div class="stat-item"><div class="stat-val gold" id="statTables">0</div><div class="stat-label">Tables</div></div>
+  <div class="stat-divider"></div>
+  <div class="stat-item"><div class="stat-val gold" id="statRevenue">₹0</div><div class="stat-label">Revenue Today</div></div>
+</div>
+
+<div class="table-status-bar">
+  <div class="ts-label">Floor Status</div>
+  <div class="tables-row" id="tableStatusRow"></div>
+</div>
+
+<main>
+  <div class="tab-bar">
+    <button class="tab-btn active" onclick="switchTab('orders',this)">🍽️ Orders</button>
+    <button class="tab-btn" onclick="switchTab('pay',this)">💳 Payment</button>
+    <button class="tab-btn" onclick="switchTab('ratings',this)">⭐ Ratings</button>
+  </div>
+
+  <!-- ORDERS TAB -->
+  <div class="tab-panel active" id="tab-orders">
+    <div class="filter-tabs">
+      <button class="filter-tab active" onclick="setFilter('all',this)">All</button>
+      <button class="filter-tab" onclick="setFilter('pending',this)">New</button>
+      <button class="filter-tab" onclick="setFilter('preparing',this)">Preparing</button>
+      <button class="filter-tab" onclick="setFilter('served',this)">Served</button>
+    </div>
+    <div class="orders-grid" id="ordersGrid">
+      <div class="empty-state"><div class="empty-icon">🍽️</div><div class="empty-msg">Waiting for orders…</div></div>
+    </div>
+  </div>
+
+  <!-- PAY TAB -->
+  <div class="tab-panel" id="tab-pay">
+    <div class="pay-layout">
+      <!-- Left: order list -->
+      <div class="pay-list">
+        <div class="pay-list-head">Select Order to Pay</div>
+        <div id="payOrdersList"><div style="color:var(--muted);font-size:12px;padding:20px 0">No active orders</div></div>
+      </div>
+      <!-- Right: detail + PIN -->
+      <div class="pay-detail" id="payDetail">
+        <div class="pay-detail-empty" id="payDetailEmpty">
+          <div class="pay-detail-empty-icon">💳</div>
+          <div style="font-size:13px;letter-spacing:.04em">Select an order to process payment</div>
+        </div>
+        <!-- filled by JS when order selected -->
+      </div>
+    </div>
+  </div>
+
+  <!-- RATINGS TAB -->
+  <div class="tab-panel" id="tab-ratings">
+    <div class="ratings-summary">
+      <div class="rat-stat"><div class="rat-stat-val gold" id="rsAvg">—</div><div class="rat-stat-lbl">Avg Stars</div></div>
+      <div class="rat-stat"><div class="rat-stat-val green" id="rsTotal">0</div><div class="rat-stat-lbl">Total Ratings</div></div>
+      <div class="rat-stat"><div class="rat-stat-val" id="rsTop">—</div><div class="rat-stat-lbl">Top Mood</div></div>
+    </div>
+    <div id="ratingsList"><div style="color:var(--muted);font-size:13px;text-align:center;padding:40px">No ratings yet</div></div>
+  </div>
+</main>
+
+<div class="clock-bar">
+  <div class="clock" id="clockDisplay">—</div>
+  <div style="font-size:9px;color:var(--muted);letter-spacing:.1em">AAV · STAFF ONLY</div>
+</div>
+
+<script>
+const STAFF_PIN = '1312';
+const ALL_TABLES = [
+  {num:1,type:'couch',zone:'Lounge'},{num:2,type:'couch',zone:'Lounge'},{num:3,type:'couch',zone:'Lounge'},
+  {num:4,type:'couch',zone:'Lounge'},{num:5,type:'couch',zone:'Lounge'},{num:6,type:'chair',zone:'Dining'},
+  {num:7,type:'chair',zone:'Dining'},{num:8,type:'chair',zone:'Dining'},{num:9,type:'chair',zone:'Dining'},
+  {num:10,type:'chair',zone:'Dining'},{num:11,type:'chair',zone:'Dining'},{num:12,type:'chair',zone:'Dining'},
+  {num:13,type:'couch',zone:'VIP'},{num:14,type:'couch',zone:'VIP'},{num:15,type:'chair',zone:'Terrace'},
+  {num:16,type:'chair',zone:'Terrace'},{num:17,type:'chair',zone:'Terrace'},{num:18,type:'couch',zone:'Bar'},
+  {num:19,type:'couch',zone:'Bar'},{num:20,type:'chair',zone:'Bar'},
+];
+
+let allOrders=[], activeFilter='all', selectedPayOrder=null, pinEntry='', pinBusy=false;
+
+// ── TAB SWITCH ──
+function switchTab(name,el){
+  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('tab-'+name).classList.add('active');
+  // disable keyboard PIN when not on pay tab
+  window._payTabActive = (name==='pay');
+}
+
+// ── ORDERS ──
+window._renderOrders = function(orders){
+  allOrders=orders; renderFiltered();
+};
+
+window._updateStats = function(orders){
+  const pending   = orders.filter(o=>o.status==='pending').length;
+  const preparing = orders.filter(o=>o.status==='preparing').length;
+  const served    = orders.filter(o=>o.status==='served').length;
+  const tables    = new Set(orders.filter(o=>o.status!=='paid').map(o=>o.table)).size;
+  document.getElementById('statPending').textContent   = pending;
+  document.getElementById('statPreparing').textContent = preparing;
+  document.getElementById('statServed').textContent    = served;
+  document.getElementById('statTables').textContent    = tables;
+  // Revenue updated by separate paid listener
+  renderTableStatus(orders);
+};
+
+function renderTableStatus(orders){
+  const occupied={};
+  orders.filter(o=>['pending','preparing','served'].includes(o.status)).forEach(o=>{if(o.table) occupied[o.table]=o.status;});
+  document.getElementById('tableStatusRow').innerHTML=ALL_TABLES.map(t=>{
+    const s=occupied[t.num];
+    const icon=t.type==='couch'?'🛋️':'🪑';
+    if(!s) return `<div class="table-pill free"><span class="t-icon">${icon}</span>${t.num}</div>`;
+    const cls=s==='preparing'?'preparing':('occupied-'+t.type);
+    return `<div class="table-pill ${cls}"><span class="t-icon">${icon}</span>${t.num}</div>`;
+  }).join('');
+}
+
+function setFilter(f,el){
+  activeFilter=f;
+  document.querySelectorAll('.filter-tab').forEach(t=>t.classList.remove('active'));
+  el.classList.add('active');
+  renderFiltered();
+}
+
+function renderFiltered(){
+  let list=allOrders;
+  if(activeFilter==='pending')   list=allOrders.filter(o=>o.status==='pending');
+  if(activeFilter==='preparing') list=allOrders.filter(o=>o.status==='preparing');
+  if(activeFilter==='served')    list=allOrders.filter(o=>o.status==='served');
+  const grid=document.getElementById('ordersGrid');
+  if(!list.length){
+    grid.innerHTML=`<div class="empty-state"><div class="empty-icon">✦</div><div class="empty-msg">No ${activeFilter==='all'?'active':activeFilter} orders</div></div>`;
+    return;
+  }
+  grid.innerHTML=list.map(order=>{
+    const status=order.status||'pending';
+    const cardCls=status==='preparing'?'is-preparing':'is-new';
+    const badgeCls=status==='preparing'?'preparing':'new';
+    const timeStr=order.createdAt?.toDate?order.createdAt.toDate().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'—';
+    const total=order.total||order.items.reduce((s,i)=>s+i.price*i.qty,0);
+    const t=ALL_TABLES.find(t=>t.num===order.table)||{type:'chair',zone:''};
+    const seatIcon=t.type==='couch'?'🛋️':'🪑';
+    const seatLabel=t.type==='couch'?'Couch':'Chair';
+    return `<div class="order-card ${cardCls}">
+      <div class="card-head">
+        <div><div class="card-token-lbl">Token</div><div class="card-token">#${order.token}</div></div>
+        <div class="card-right">
+          <span class="status-badge ${badgeCls}">${status}</span>
+          <div class="card-time">${timeStr}</div>
+        </div>
+      </div>
+      <div class="table-strip">
+        <div class="seat-icon">${seatIcon}</div>
+        <div class="table-strip-detail">
+          <div class="table-strip-type">${seatLabel}</div>
+          <div class="table-strip-zone">${t.zone} Zone</div>
+        </div>
+        <div class="table-strip-num">T${order.table||'—'}</div>
+        <div class="table-strip-guests">${order.guests||'—'} guest${(order.guests||0)>1?'s':''}</div>
+      </div>
+      <div class="card-items">
+        ${order.items.map((it,idx)=>{
+          const finished=(order.finishedItems||[]).includes(idx);
+          return `<div class="card-item">
+            <div class="card-item-name"><div class="veg-dot ${it.veg?'veg':'nonveg'}"></div>${finished?`<span style="text-decoration:line-through;opacity:.45">${it.name}</span>`:it.name}</div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <div class="card-item-qty">× ${it.qty}</div>
+              <button class="item-finish-btn ${finished?'done':''}" onclick="toggleItemDone('${order.id}',${idx},${!finished})">
+                ${finished?'✓ Done':'Mark Done'}
+              </button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+      <div class="card-total"><span>Total</span><span class="card-total-amt">₹${total.toLocaleString('en-IN')}</span></div>
+      <div class="card-actions">
+        ${status==='pending'
+          ?`<button class="btn-prep" onclick="markPreparing('${order.id}')">🔥 Start Prep</button>`
+          :status==='preparing'
+          ?`<button class="btn-prep done" disabled>🔥 Preparing…</button>`
+          :`<button class="btn-prep done" style="color:var(--green);border-color:var(--green)" disabled>✓ Served</button>`}
+        ${status!=='served'?`<button class="btn-serve" onclick="markServed('${order.id}')">✓ Served</button>`:''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function markPreparing(id){ if(window._markPreparing) await window._markPreparing(id); }
+async function markServed(id)   { if(window._markServed)    await window._markServed(id); }
+
+// ── PAY TAB ──
+window._renderPayOrders = function(orders){
+  const payable = orders.filter(o=>['pending','preparing','served'].includes(o.status));
+  const el = document.getElementById('payOrdersList');
+  if(!payable.length){
+    el.innerHTML='<div style="color:var(--muted);font-size:12px;padding:20px 0">No active orders</div>';
+    return;
+  }
+  el.innerHTML = payable.map(o=>{
+    const pipCls = o.status==='served'?'served':o.status==='preparing'?'preparing':'pending';
+    const icon   = o.tableType==='couch'?'🛋️':'🪑';
+    const sel    = selectedPayOrder?.id===o.id?'selected':'';
+    return `<div class="pay-order-row ${sel}" onclick="selectPayOrder('${o.id}')">
+      <div class="status-pip ${pipCls}"></div>
+      <div class="por-token">#${o.token}</div>
+      <div class="por-info">
+        <div class="por-table">${icon} Table ${o.table||'—'} · ${o.zone||''}</div>
+        <div class="por-meta">${o.guests} guests · ${o.status}</div>
+      </div>
+      <div class="por-amt">₹${(o.total||0).toLocaleString('en-IN')}</div>
+    </div>`;
+  }).join('');
+
+  // Refresh detail if selected order updated
+  if(selectedPayOrder){
+    const refreshed = orders.find(o=>o.id===selectedPayOrder.id);
+    if(refreshed){ selectedPayOrder=refreshed; renderPayDetail(); }
+  }
+};
+
+function selectPayOrder(id){
+  selectedPayOrder = allOrders.find(o=>o.id===id);
+  pinEntry=''; pinBusy=false;
+  renderPayDetail();
+  // re-render list to show selection
+  window._renderPayOrders(allOrders);
+}
+
+function renderPayDetail(){
+  const detail = document.getElementById('payDetail');
+  if(!selectedPayOrder){ detail.innerHTML='<div class="pay-detail-empty" id="payDetailEmpty"><div class="pay-detail-empty-icon">💳</div><div style="font-size:13px">Select an order</div></div>'; return; }
+  const o = selectedPayOrder;
+  const t = ALL_TABLES.find(t=>t.num===o.table)||{type:'chair',zone:''};
+  const seatIcon  = t.type==='couch'?'🛋️':'🪑';
+  const seatLabel = t.type==='couch'?'Couch / Sofa':'Chair / Dining';
+  const total = o.total||0;
+  const isPaid = o.status==='paid';
+
+  detail.innerHTML=`
+    <div class="pay-order-summary">
+      <div class="pos-head">
+        <div><div style="font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)">Token</div><div class="pos-token">#${o.token}</div></div>
+        <div class="pos-meta">
+          <span class="status-badge ${o.status==='served'?'new':o.status==='preparing'?'preparing':'new'}">${o.status.toUpperCase()}</span>
+        </div>
+      </div>
+      <div class="pos-chips">
+        <div class="pos-chip">${seatIcon} Table <strong>${o.table}</strong></div>
+        <div class="pos-chip">${seatLabel} · <strong>${t.zone}</strong></div>
+        <div class="pos-chip"><strong>${o.guests}</strong> Guests</div>
+      </div>
+      ${o.items.map(it=>`<div class="pos-item">
+        <div class="pos-item-name"><div class="veg-dot ${it.veg?'veg':'nonveg'}"></div>${it.name} <span style="color:var(--muted);font-size:10px;margin-left:4px">× ${it.qty}</span></div>
+        <div class="pos-item-price">₹${(it.price*it.qty).toLocaleString('en-IN')}</div>
+      </div>`).join('')}
+      <div class="pos-total"><div class="pos-total-lbl">Total Due</div><div class="pos-total-amt">₹${total.toLocaleString('en-IN')}</div></div>
+    </div>
+
+    ${isPaid ? `
+      <div class="pin-box">
+        <div class="pay-success show">
+          <div class="pay-success-icon">✓</div>
+          <div class="pay-success-title">Payment Confirmed</div>
+          <div class="pay-success-amt">₹${total.toLocaleString('en-IN')}</div>
+          <div class="pay-success-hint">Order settled. Thank you!</div>
+        </div>
+      </div>
+    ` : `
+      <div class="pin-box">
+        <div class="pin-box-title">Staff PIN to Confirm Payment</div>
+        <div class="pin-amount">₹${total.toLocaleString('en-IN')}</div>
+        <div class="pin-amount-lbl">Amount Due</div>
+        <div class="pin-dots" id="pinDots">
+          <div class="pin-dot" id="pd0"></div>
+          <div class="pin-dot" id="pd1"></div>
+          <div class="pin-dot" id="pd2"></div>
+          <div class="pin-dot" id="pd3"></div>
+        </div>
+        <div class="pin-error" id="pinError"></div>
+        <div class="pin-grid">
+          <button class="pin-btn" onclick="pinPress('1')">1</button>
+          <button class="pin-btn" onclick="pinPress('2')">2</button>
+          <button class="pin-btn" onclick="pinPress('3')">3</button>
+          <button class="pin-btn" onclick="pinPress('4')">4</button>
+          <button class="pin-btn" onclick="pinPress('5')">5</button>
+          <button class="pin-btn" onclick="pinPress('6')">6</button>
+          <button class="pin-btn" onclick="pinPress('7')">7</button>
+          <button class="pin-btn" onclick="pinPress('8')">8</button>
+          <button class="pin-btn" onclick="pinPress('9')">9</button>
+          <button class="pin-btn zero" onclick="pinPress('0')">0</button>
+          <button class="pin-btn del" onclick="pinDel()">⌫</button>
+        </div>
+      </div>
+    `}`;
+  updatePinDots();
+}
+
+// ── PIN LOGIC ──
+function pinPress(d){
+  if(pinEntry.length>=4||pinBusy) return;
+  pinEntry+=d; updatePinDots();
+  if(pinEntry.length===4) setTimeout(checkPin,180);
+}
+function pinDel(){
+  pinEntry=pinEntry.slice(0,-1); updatePinDots();
+  const e=document.getElementById('pinError'); if(e) e.textContent='';
+}
+function updatePinDots(){
+  for(let i=0;i<4;i++){
+    const d=document.getElementById('pd'+i); if(!d) return;
+    d.classList.remove('filled','error','ok');
+    if(i<pinEntry.length) d.classList.add('filled');
+  }
+}
+async function checkPin(){
+  if(pinEntry===STAFF_PIN){
+    pinBusy=true;
+    for(let i=0;i<4;i++){const d=document.getElementById('pd'+i);if(d){d.classList.remove('filled');d.classList.add('ok');}}
+    setTimeout(async()=>{
+      if(window._markPaid && selectedPayOrder){
+        await window._markPaid(selectedPayOrder.id);
+        // Update local state and re-render detail immediately
+        selectedPayOrder = {...selectedPayOrder, status:'paid'};
+        renderPayDetail();
+        // Also refresh pay orders list
+        window._renderPayOrders(allOrders.map(o=>o.id===selectedPayOrder.id?selectedPayOrder:o));
+      }
+      pinEntry=''; pinBusy=false;
+    },600);
+  } else {
+    pinBusy=true;
+    for(let i=0;i<4;i++){const d=document.getElementById('pd'+i);if(d){d.classList.remove('filled');d.classList.add('error');}}
+    const dots=document.getElementById('pinDots');
+    if(dots){dots.style.animation='shake .4s ease';setTimeout(()=>dots.style.animation='',420);}
+    const e=document.getElementById('pinError');if(e) e.textContent='Incorrect PIN. Try again.';
+    setTimeout(()=>{pinEntry='';pinBusy=false;updatePinDots();},900);
+  }
+}
+
+async function toggleItemDone(orderId, itemIndex, done){
+  if(window._markItemDone) await window._markItemDone(orderId, itemIndex, done);
+}
+
+// Keyboard support (only when Pay tab active)
+document.addEventListener('keydown',e=>{
+  if(!window._payTabActive||!selectedPayOrder||selectedPayOrder.status==='paid') return;
+  if(e.key>='0'&&e.key<='9') pinPress(e.key);
+  if(e.key==='Backspace') pinDel();
+});
+
+// ── RATINGS ──
+window._renderRatings = function(ratings){
+  const list=document.getElementById('ratingsList');
+  if(!ratings.length){list.innerHTML='<div style="color:var(--muted);font-size:13px;text-align:center;padding:40px">No ratings yet</div>';document.getElementById('rsAvg').textContent='—';document.getElementById('rsTotal').textContent='0';document.getElementById('rsTop').textContent='—';return;}
+  const avg=(ratings.reduce((s,r)=>s+(r.stars||0),0)/ratings.length).toFixed(1);
+  document.getElementById('rsAvg').textContent=avg+' ⭐';
+  document.getElementById('rsTotal').textContent=ratings.length;
+  const mc={};ratings.forEach(r=>{if(r.mood)mc[r.mood]=(mc[r.mood]||0)+1;});
+  const top=Object.entries(mc).sort((a,b)=>b[1]-a[1])[0];
+  document.getElementById('rsTop').textContent=top?top[0]+' '+top[1]:'—';
+  list.innerHTML=ratings.map(r=>{
+    const stars='⭐'.repeat(r.stars||0)+'☆'.repeat(5-(r.stars||0));
+    const time=r.createdAt?.toDate?r.createdAt.toDate().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'—';
+    return `<div class="rating-card">
+      <div class="rc-head">
+        <div style="display:flex;align-items:center;gap:8px"><span class="rc-stars">${stars}</span><span class="rc-tag ${r.stage==='post-served'?'post':''}">${r.stage==='post-served'?'After Meal':'On Order'}</span></div>
+        <div class="rc-meta">Token #${r.token||'—'} · Table ${r.table||'—'} · ${time}</div>
+      </div>
+      <div class="rc-body">
+        <div class="rc-mood">${r.mood||''}</div>
+        <div class="rc-comment">${r.comment?'"'+r.comment+'"':'<span style="color:var(--muted);font-style:normal">No comment</span>'}</div>
+      </div>
+    </div>`;
+  }).join('');
+};
+
+// ── CLOCK ──
+function updateClock(){document.getElementById('clockDisplay').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});}
+updateClock(); setInterval(updateClock,1000);
+</script>
+</body>
+</html>
